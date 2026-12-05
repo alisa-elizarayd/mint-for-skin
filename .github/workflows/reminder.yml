@@ -1,31 +1,51 @@
-name: MINT — optional daily push
+name: MINT — daily push reminder
 on:
   workflow_dispatch:
   schedule:
-    - cron: '7 6 * * *' # 09:07 Moscow (UTC+3); adjust to prescribed schedule
+    - cron: '7 6 * * *' # 09:07 Moscow (UTC+3)
 permissions:
   contents: read
+concurrency:
+  group: mint-reminders
+  cancel-in-progress: false
 jobs:
   push:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
+      MINT_PUSH_CONFIG: ${{ secrets.MINT_PUSH_CONFIG }}
       VAPID_PUBLIC: ${{ secrets.VAPID_PUBLIC }}
       VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
       VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
       PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
     steps:
-      - name: Send generic reminder (only when configured)
-        if: ${{ env.VAPID_PUBLIC != '' && env.VAPID_PRIVATE != '' && env.VAPID_SUBJECT != '' && env.PUSH_SUBSCRIPTION != '' }}
+      - name: Check that private configuration exists
+        run: |
+          if [ -z "$MINT_PUSH_CONFIG" ] && { [ -z "$VAPID_PUBLIC" ] || [ -z "$VAPID_PRIVATE" ] || [ -z "$VAPID_SUBJECT" ] || [ -z "$PUSH_SUBSCRIPTION" ]; }; then
+            echo "::error::Setup incomplete. Save MINT_PUSH_CONFIG in repository Actions secrets."
+            exit 1
+          fi
+      - name: Send neutral reminder
         run: |
           npm install --no-audit --no-fund --ignore-scripts web-push@3.6.7
           node <<'JS'
           const push=require('web-push');
           (async()=>{
             try {
-              push.setVapidDetails(process.env.VAPID_SUBJECT,process.env.VAPID_PUBLIC,process.env.VAPID_PRIVATE);
-              await push.sendNotification(JSON.parse(process.env.PUSH_SUBSCRIPTION),JSON.stringify({title:'MINT · время заботы о себе',body:'Проверь сегодняшнюю отметку о приёме.'}),{TTL:1800});
-              console.log('Push service accepted message.');
-            } catch(e) { console.error('Push failed; status:',e.statusCode||'configuration/network error'); process.exitCode=1; }
+              const c=process.env.MINT_PUSH_CONFIG ? JSON.parse(process.env.MINT_PUSH_CONFIG) : {
+                publicKey:process.env.VAPID_PUBLIC,
+                privateKey:process.env.VAPID_PRIVATE,
+                subject:process.env.VAPID_SUBJECT,
+                subscription:JSON.parse(process.env.PUSH_SUBSCRIPTION)
+              };
+              if(typeof c.publicKey!=='string'||typeof c.privateKey!=='string'||typeof c.subject!=='string'||!c.subscription?.endpoint||!c.subscription?.keys?.p256dh||!c.subscription?.keys?.auth) throw Error('Invalid configuration');
+              if(new URL(c.subscription.endpoint).protocol!=='https:') throw Error('Invalid endpoint');
+              push.setVapidDetails(c.subject,c.publicKey,c.privateKey);
+              await push.sendNotification(c.subscription,JSON.stringify({title:'MINT · время заботы о себе',body:'Проверь сегодняшнюю отметку о приёме.'}),{TTL:1800});
+              console.log('Push service accepted message. Confirm delivery on the device.');
+            } catch(e) {
+              console.error('Push failed; status:',e.statusCode||'configuration/network error');
+              process.exitCode=1;
+            }
           })();
           JS

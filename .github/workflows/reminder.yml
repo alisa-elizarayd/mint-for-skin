@@ -1,0 +1,31 @@
+name: MINT — optional daily push
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '7 6 * * *' # 09:07 Moscow (UTC+3); adjust to prescribed schedule
+permissions:
+  contents: read
+jobs:
+  push:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      VAPID_PUBLIC: ${{ secrets.VAPID_PUBLIC }}
+      VAPID_PRIVATE: ${{ secrets.VAPID_PRIVATE }}
+      VAPID_SUBJECT: ${{ secrets.VAPID_SUBJECT }}
+      PUSH_SUBSCRIPTION: ${{ secrets.PUSH_SUBSCRIPTION }}
+    steps:
+      - name: Send generic reminder (only when configured)
+        if: ${{ env.VAPID_PUBLIC != '' && env.VAPID_PRIVATE != '' && env.VAPID_SUBJECT != '' && env.PUSH_SUBSCRIPTION != '' }}
+        run: |
+          npm install --no-audit --no-fund --ignore-scripts web-push@3.6.7
+          node <<'JS'
+          const push=require('web-push');
+          (async()=>{
+            try {
+              push.setVapidDetails(process.env.VAPID_SUBJECT,process.env.VAPID_PUBLIC,process.env.VAPID_PRIVATE);
+              await push.sendNotification(JSON.parse(process.env.PUSH_SUBSCRIPTION),JSON.stringify({title:'MINT · время заботы о себе',body:'Проверь сегодняшнюю отметку о приёме.'}),{TTL:1800});
+              console.log('Push service accepted message.');
+            } catch(e) { console.error('Push failed; status:',e.statusCode||'configuration/network error'); process.exitCode=1; }
+          })();
+          JS
